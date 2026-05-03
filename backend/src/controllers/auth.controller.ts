@@ -2,61 +2,48 @@ import User from "../models/user.models.js";
 import bcrypt from "bcryptjs";
 import { generateOTP } from "../utils/otp.js";
 import { sendOTP } from "../utils/mail.js";
-import { generateToken } from "../utils/jwt.js";
 import type { Request, Response } from "express";
 import admin from "../utils/firebaseAdmin.js";
-
-// TYPES
-interface SignupBody {
-  email: string;
-  password: string;
-}
-
-interface VerifyOtpBody {
-  email: string;
-  otp: string;
-}
-
-interface LoginBody {
-  email: string;
-  password: string;
-}
+import { generateToken } from "../utils/jwt.js";
 
 // ================= SIGNUP =================
-export const signup = async (
-  req: Request<{}, {}, SignupBody>,
-  res: Response
-) => {
+export const signup = async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { email, phone, firstName, lastName, password } = req.body;
 
-    if (!email || !password) {
-      return res.status(400).json({ message: "Email and password required" });
+    if (!email || !phone) {
+      return res.status(400).json({ message: "Email and phone required" });
     }
 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findOne({
+      $or: [{ email }, { phone }],
+    });
 
     if (existingUser) {
       return res.status(400).json({ message: "User already exists" });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-
     const otp = generateOTP();
+    if (!password) {
+        return res.status(400).json({ message: "Password required" });
+}
+    const hashedPassword = await bcrypt.hash(password, 10);
     const hashedOtp = await bcrypt.hash(otp, 10);
 
     await User.create({
       email,
+      phone,
+      firstName,
+      lastName,
       password: hashedPassword,
       otp: hashedOtp,
       otpExpiry: new Date(Date.now() + 5 * 60 * 1000),
       isVerified: false,
-      provider: "email", // ✅ important
     });
 
     await sendOTP(email, otp);
 
-    res.json({ message: "OTP sent to email" });
+    res.json({ message: "OTP sent" });
 
   } catch (error) {
     console.error("Signup error:", error);
@@ -64,16 +51,13 @@ export const signup = async (
   }
 };
 
-// ================= VERIFY OTP =================
-export const verifyOTP = async (
-  req: Request<{}, {}, VerifyOtpBody>,
-  res: Response
-) => {
+// ================= VERIFY SIGNUP OTP =================
+export const verifySignupOTP = async (req: Request, res: Response) => {
   try {
     const { email, otp } = req.body;
 
     if (!email || !otp) {
-      return res.status(400).json({ message: "Email and OTP are required" });
+      return res.status(400).json({ message: "Email and OTP required" });
     }
 
     const user = await User.findOne({ email });
@@ -86,9 +70,9 @@ export const verifyOTP = async (
       return res.status(400).json({ message: "OTP not found" });
     }
 
-    const isOtpValid = await bcrypt.compare(otp, user.otp);
+    const isValid = await bcrypt.compare(otp, user.otp);
 
-    if (!isOtpValid) {
+    if (!isValid) {
       return res.status(400).json({ message: "Invalid OTP" });
     }
 
@@ -107,36 +91,31 @@ export const verifyOTP = async (
     res.json({ token });
 
   } catch (error) {
-    console.error("VERIFY OTP ERROR:", error);
+    console.error("VERIFY SIGNUP OTP ERROR:", error);
     res.status(500).json({ message: "Server error" });
   }
 };
 
 // ================= LOGIN =================
-export const login = async (
-  req: Request<{}, {}, LoginBody>,
-  res: Response
-) => {
+export const login = async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { identifier, password } = req.body;
 
-    if (!email || !password) {
-      return res.status(400).json({ message: "Email and password required" });
+    if (!identifier || !password) {
+      return res.status(400).json({ message: "Identifier and password required" });
     }
-    const user = await User.findOne({ email });
+
+    const user = await User.findOne({
+      $or: [{ email: identifier }, { phone: identifier }],
+    });
 
     if (!user) {
       return res.status(400).json({ message: "User not found" });
     }
+
     if (!user.password) {
       return res.status(400).json({
-        message: "Please login using Google",
-      });
-    }
-
-    if (!user.isVerified) {
-      return res.status(400).json({
-        message: "Please verify OTP first",
+        message: "Please login using OTP",
       });
     }
 
@@ -156,7 +135,76 @@ export const login = async (
   }
 };
 
-// ================= GOOGLE AUTH =================
+// ================= SEND LOGIN OTP =================
+export const sendLoginOTP = async (req: Request, res: Response) => {
+  try {
+    const { phone } = req.body;
+
+    if (!phone) {
+      return res.status(400).json({ message: "Phone required" });
+    }
+
+    const user = await User.findOne({ phone });
+
+    if (!user) {
+      return res.status(400).json({ message: "User not found" });
+    }
+
+    if (!user.email) {
+      return res.status(400).json({ message: "Email not found" });
+    }
+
+    const otp = generateOTP();
+
+    user.otp = await bcrypt.hash(otp, 10);
+    user.otpExpiry = new Date(Date.now() + 5 * 60 * 1000);
+
+    await user.save();
+
+    await sendOTP(user.email, otp);
+
+    res.json({ message: "OTP sent" });
+
+  } catch (error) {
+    console.error("SEND LOGIN OTP ERROR:", error);
+    res.status(500).json({ message: "Server error" });
+  }
+};
+
+// ================= VERIFY LOGIN OTP =================
+export const verifyLoginOTP = async (req: Request, res: Response) => {
+  try {
+    const { phone, otp } = req.body;
+
+    if (!phone || !otp) {
+      return res.status(400).json({ message: "Phone and OTP required" });
+    }
+
+    const user = await User.findOne({ phone });
+
+    if (!user) {
+      return res.status(400).json({ message: "User not found" });
+    }
+
+    if (!user.otp) {
+      return res.status(400).json({ message: "OTP not found" });
+    }
+
+    const isValid = await bcrypt.compare(otp, user.otp);
+
+    if (!isValid) {
+      return res.status(400).json({ message: "Invalid OTP" });
+    }
+
+    const token = generateToken(user._id.toString());
+
+    res.json({ token });
+
+  } catch (error) {
+    console.error("VERIFY LOGIN OTP ERROR:", error);
+    res.status(500).json({ message: "Server error" });
+  }
+};
 export const googleAuth = async (req: Request, res: Response) => {
   try {
     const { token } = req.body;
@@ -165,86 +213,31 @@ export const googleAuth = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Token missing" });
     }
 
-    // ✅ Verify Firebase token
     const decoded = await admin.auth().verifyIdToken(token);
 
-    const { email, name } = decoded;
+    const { email, name, uid } = decoded;
 
     if (!email) {
-      return res.status(400).json({ message: "No email from Google" });
+      return res.status(400).json({ message: "Email not found" });
     }
 
     let user = await User.findOne({ email });
 
     if (!user) {
-      // ✅ New Google user
       user = await User.create({
         email,
-        name,
+        firstName: name || "User",
+        firebaseUID: uid,
         isVerified: true,
-        provider: "google",
       });
-    } else {
-      // ✅ Existing user (merge case)
-      user.isVerified = true;
-
-      if (!user.provider) {
-        user.provider = "google";
-      }
-
-      await user.save();
     }
 
-    const jwtToken = generateToken(user._id.toString());
+    const jwt = generateToken(user._id.toString());
 
-    res.json({ token: jwtToken });
+    res.json({ token: jwt });
 
-  } catch (error) {
-    console.error("GOOGLE AUTH ERROR:", error);
-    res.status(401).json({ message: "Invalid Google token" });
-  }
-};
-export const phoneAuth = async (req: Request, res: Response) => {
-  try {
-    const { token } = req.body;
-
-    if (!token) {
-      return res.status(400).json({ message: "Token missing" });
-    }
-
-    // ✅ Verify Firebase token
-    const decoded = await admin.auth().verifyIdToken(token);
-
-    const { phone_number } = decoded as any;
-
-    if (!phone_number) {
-      return res.status(400).json({ message: "No phone number found" });
-    }
-
-    let user = await User.findOne({ phone: phone_number });
-
-    if (!user) {
-      user = await User.create({
-        phone: phone_number,
-        isVerified: true,
-        provider: "phone",
-      });
-    } else {
-      user.isVerified = true;
-
-      if (!user.provider) {
-        user.provider = "phone";
-      }
-
-      await user.save();
-    }
-
-    const jwtToken = generateToken(user._id.toString());
-
-    res.json({ token: jwtToken });
-
-  } catch (error) {
-    console.error("PHONE AUTH ERROR:", error);
-    res.status(401).json({ message: "Invalid phone token" });
+  } catch (err) {
+    console.error("Google Auth Error:", err);
+    res.status(500).json({ message: "Google authentication failed" });
   }
 };
